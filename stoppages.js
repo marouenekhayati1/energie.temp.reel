@@ -134,16 +134,30 @@ async function loadStoppagesData() {
 
   const url = SHEET_URL + "?action=stoppages&month=" + encodeURIComponent(month);
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 20000);
+
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
     const json = await res.json();
-    if (!json.ok) throw new Error("Erreur serveur");
+    if (!json.ok || !json.data) {
+      throw new Error(json.error || "Données d'arrêts indisponibles");
+    }
 
     processAndDisplayStoppages(json.data);
   } catch (err) {
     console.error("Erreur arrêts :", err);
-    if (g1Body) g1Body.innerHTML = '<tr><td colspan="5" style="color:#ef4444; text-align:center;">Erreur de chargement</td></tr>';
-    if (g2Body) g2Body.innerHTML = '<tr><td colspan="5" style="color:#ef4444; text-align:center;">Erreur de chargement</td></tr>';
+
+    const message = err.name === "AbortError"
+      ? "Délai dépassé : aucune réponse de Google Apps Script après 20 secondes."
+      : err.message || "Erreur de chargement";
+
+    if (g1Body) g1Body.innerHTML = `<tr><td colspan="5" style="color:#ef4444; text-align:center;">❌ ${message}</td></tr>`;
+    if (g2Body) g2Body.innerHTML = `<tr><td colspan="5" style="color:#ef4444; text-align:center;">❌ ${message}</td></tr>`;
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
