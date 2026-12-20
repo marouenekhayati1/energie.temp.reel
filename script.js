@@ -55,7 +55,11 @@ function getTime() {
   return new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-function toKw(v) { return Number(v || 0) / 1000; }
+function toKw(v) {
+  if (v === null || v === undefined || String(v).trim() === "") return null;
+  const value = Number(v);
+  return Number.isFinite(value) ? value / 1000 : null;
+}
 
 function timeToSec(t) {
   const p = String(t).substring(0, 8).split(":");
@@ -228,6 +232,7 @@ async function load() {
     raw.forEach(d => { if (d.deviceId) map[d.deviceId] = toKw(d.all_value); });
 
     const get = id => map[id] || 0;
+    const getReading = id => Object.prototype.hasOwnProperty.call(map, id) ? map[id] : null;
     const g1 = get("W3pGNRR01016");
     const g2 = get("W3pGNRR01017");
     const randa = get("W3pGNRR01014");
@@ -245,17 +250,22 @@ async function load() {
 
     let html = "";
     ORDER.forEach(id => {
-      let value = get(id);
+      const reading = getReading(id);
+      let value = reading || 0;
       if (id === "W3pGNRR01012") value *= 2;
-      let display = value.toFixed(2) + " kW";
-      if (id === "W3pGNRR01016" || id === "W3pGNRR01017") {
+      let display = reading === null ? "Données indisponibles" : value.toFixed(2) + " kW";
+      if (reading !== null && (id === "W3pGNRR01016" || id === "W3pGNRR01017")) {
         display += " (" + ((value / 2250) * 100).toFixed(1) + "%)";
       }
       html += `<div class="device"><b>${NAME[id]}</b><br>${display}</div>`;
     });
 
     document.getElementById("devices").innerHTML = html;
-    saveHistory(getTime(), conso, prod, delta, { g1, g2, randa, bvm, smt, aux });
+    saveHistory(getTime(), conso, prod, delta, {
+      g1: getReading("W3pGNRR01016"),
+      g2: getReading("W3pGNRR01017"),
+      randa, bvm, smt, aux
+    });
     updateStegUI();
 
   } catch (err) {

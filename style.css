@@ -199,6 +199,12 @@ h1 { font-size: 24px; margin-bottom: 5px; }
   border-top: 2px solid #3b82f6;
 }
 
+.stoppage-note {
+  color: #cbd5e1;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 /* ===== BADGES ===== */
 .badge {
   padding: 4px 10px;
@@ -207,13 +213,13 @@ h1 { font-size: 24px; margin-bottom: 5px; }
   font-weight: bold;
 }
 
-.badge-corrective {
+.badge-court {
   background: rgba(239, 68, 68, 0.2);
   color: #ef4444;
   border: 1px solid #ef4444;
 }
 
-.badge-preventive {
+.badge-long {
   background: rgba(234, 179, 8, 0.2);
   color: #eab308;
   border: 1px solid #eab308;

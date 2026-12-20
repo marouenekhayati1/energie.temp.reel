@@ -24,24 +24,31 @@
     <label for="monthSelect">📅 Sélectionner un Mois :</label>
     <input type="month" id="monthSelect" onchange="loadStoppagesData()">
   </div>
+  <p class="stoppage-note">
+    Un arrêt correspond à une puissance inférieure à 0,4 kW pendant au moins 3 minutes.
+    Les arrêts sont classés par durée (court : jusqu'à 90 min ; long : plus de 90 min),
+    sans indication du motif de maintenance. Les données affichées sont calculées par Apps Script
+    jusqu'à J-1 ; le mois en cours est donc incomplet. Les durées des arrêts ouverts ou interrompus
+    sont partielles et s'arrêtent au dernier relevé.
+  </p>
 
   <!-- Totaux Mensuels Arrêts -->
   <div class="trends">
     <div class="trend">
-      <div>G1 Correctifs Totaux</div>
-      <div id="g1TotCorr" class="t-value">0 (0h 0m)</div>
+      <div>G1 Arrêts courts (≤ 90 min)</div>
+      <div id="g1TotShort" class="t-value">0 (0h 0m)</div>
     </div>
     <div class="trend">
-      <div>G1 Préventifs Totaux</div>
-      <div id="g1TotPrev" class="t-value">0 (0h 0m)</div>
+      <div>G1 Arrêts longs (&gt; 90 min)</div>
+      <div id="g1TotLong" class="t-value">0 (0h 0m)</div>
     </div>
     <div class="trend">
-      <div>G2 Correctifs Totaux</div>
-      <div id="g2TotCorr" class="t-value">0 (0h 0m)</div>
+      <div>G2 Arrêts courts (≤ 90 min)</div>
+      <div id="g2TotShort" class="t-value">0 (0h 0m)</div>
     </div>
     <div class="trend">
-      <div>G2 Préventifs Totaux</div>
-      <div id="g2TotPrev" class="t-value">0 (0h 0m)</div>
+      <div>G2 Arrêts longs (&gt; 90 min)</div>
+      <div id="g2TotLong" class="t-value">0 (0h 0m)</div>
     </div>
   </div>
 
@@ -56,11 +63,12 @@
             <th>Début</th>
             <th>Fin</th>
             <th>Durée</th>
-            <th>Type</th>
+            <th>Classe durée</th>
+            <th>État</th>
           </tr>
         </thead>
         <tbody id="g1TableBody">
-          <tr><td colspan="5">Chargement...</td></tr>
+          <tr><td colspan="6">Chargement...</td></tr>
         </tbody>
       </table>
     </div>
@@ -75,11 +83,12 @@
             <th>Début</th>
             <th>Fin</th>
             <th>Durée</th>
-            <th>Type</th>
+            <th>Classe durée</th>
+            <th>État</th>
           </tr>
         </thead>
         <tbody id="g2TableBody">
-          <tr><td colspan="5">Chargement...</td></tr>
+          <tr><td colspan="6">Chargement...</td></tr>
         </tbody>
       </table>
     </div>
