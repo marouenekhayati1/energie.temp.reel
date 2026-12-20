@@ -3,10 +3,13 @@ const HEADERS = ["date", "time", "conso", "prod", "delta", "g1", "g2", "randa", 
 const DAILY_SUMMARY_SHEET = "BILAN_JOURNALIER";
 const DAILY_HEADERS = ["date", "conso", "prod", "g1", "g2", "randa", "bvm", "smt", "aux"];
 const STOPPAGE_SHEET = "stoppage";
+const STOPPAGE_BUILD_SHEET = "__STOPPAGE_REBUILD_TMP__";
 const STOPPAGE_HEADERS = [
   "group", "startDate", "startTime", "endDate", "endTime",
   "durationSec", "type", "state", "lastObservedDate", "lastObservedTime"
 ];
+const STOPPAGE_BATCH_SIZE = 20;
+const STOPPAGE_REBUILD_STATE_KEY = "stoppageRebuildState";
 const MAX_GAP_SEC = 300;
 const STOP_POWER_THRESHOLD = 0.4;
 const MIN_STOP_SEC = 3 * 60;
@@ -191,84 +194,6 @@ function makeStoppage_(group, start, end, state) {
   };
 }
 
-function findGroupStoppages_(points, group, field) {
-  const events = [];
-  let start = null;
-  let lastLow = null;
-  let lastValid = null;
-
-  function finish(state, end) {
-    if (!start || !end) return;
-    const event = makeStoppage_(group, start, end, state);
-    if (event) events.push(event);
-    start = null;
-    lastLow = null;
-  }
-
-  points.forEach(point => {
-    const power = point[field];
-    if (power === null) {
-      finish("interrupted", lastLow);
-      lastValid = null;
-      return;
-    }
-
-    if (lastValid && point.timestamp - lastValid.timestamp > MAX_GAP_SEC * 1000) {
-      finish("interrupted", lastLow);
-    }
-
-    if (power < STOP_POWER_THRESHOLD) {
-      if (!start) start = point;
-      lastLow = point;
-    } else {
-      finish("finished", point);
-    }
-    lastValid = point;
-  });
-
-  finish("open", lastLow);
-  return events;
-}
-
-function collectStoppages_(ss, cutoffDate) {
-  const points = [];
-  ss.getSheets()
-    .filter(sheet => {
-      const name = sheet.getName();
-      return DAY_SHEET_REGEX.test(name) && name < cutoffDate && sheet.getLastRow() >= 2;
-    })
-    .sort((a, b) => a.getName().localeCompare(b.getName()))
-    .forEach(sheet => {
-      const dateStr = sheet.getName();
-      const values = sheet.getRange(2, 2, sheet.getLastRow() - 1, 6).getValues();
-      values.forEach(row => {
-        const point = pointTimestamp_(dateStr, row[0]);
-        if (!point) return;
-        point.g1 = readPowerCell_(row[4]);
-        point.g2 = readPowerCell_(row[5]);
-        points.push(point);
-      });
-    });
-
-  points.sort((a, b) => a.timestamp - b.timestamp);
-  const uniquePoints = [];
-  points.forEach(point => {
-    if (uniquePoints.length && uniquePoints[uniquePoints.length - 1].timestamp === point.timestamp) {
-      uniquePoints[uniquePoints.length - 1] = point;
-    } else {
-      uniquePoints.push(point);
-    }
-  });
-
-  return findGroupStoppages_(uniquePoints, "G1", "g1")
-    .concat(findGroupStoppages_(uniquePoints, "G2", "g2"))
-    .sort((a, b) => {
-      const timeDifference = pointTimestamp_(a.startDate, a.startTime).timestamp -
-        pointTimestamp_(b.startDate, b.startTime).timestamp;
-      return timeDifference || a.group.localeCompare(b.group);
-    });
-}
-
 function replaceStoppageSheet_(ss, events) {
   let sheet = ss.getSheetByName(STOPPAGE_SHEET);
   if (!sheet) sheet = ss.insertSheet(STOPPAGE_SHEET);
@@ -284,26 +209,227 @@ function replaceStoppageSheet_(ss, events) {
   }
 }
 
-function rebuildStoppageSheet() {
+function newStoppageGroupState_() {
+  return { start: null, lastLow: null, lastValid: null };
+}
+
+function processStoppagePoint_(state, group, field, point, events) {
+  function finish(status, end) {
+    if (state.start && end) {
+      const event = makeStoppage_(group, state.start, end, status);
+      if (event) events.push(event);
+    }
+    state.start = null;
+    state.lastLow = null;
+  }
+
+  const power = point[field];
+  if (power === null) {
+    finish("interrupted", state.lastLow);
+    state.lastValid = null;
+    return;
+  }
+
+  if (state.lastValid && point.timestamp - state.lastValid.timestamp > MAX_GAP_SEC * 1000) {
+    finish("interrupted", state.lastLow);
+  }
+
+  if (power < STOP_POWER_THRESHOLD) {
+    if (!state.start) state.start = point;
+    state.lastLow = point;
+  } else {
+    finish("finished", point);
+  }
+  state.lastValid = point;
+}
+
+function finishOpenStoppage_(state, group, events) {
+  if (state.start && state.lastLow) {
+    const event = makeStoppage_(group, state.start, state.lastLow, "open");
+    if (event) events.push(event);
+  }
+  state.start = null;
+  state.lastLow = null;
+  state.lastValid = null;
+}
+
+function appendStoppageEvents_(sheet, events) {
+  if (!events.length) return;
+  const rows = events.map(event => [
+    event.group, event.startDate, event.startTime, event.endDate, event.endTime,
+    event.durationSec, event.type, event.state, event.lastObservedDate, event.lastObservedTime
+  ]);
+  sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, STOPPAGE_HEADERS.length).setValues(rows);
+}
+
+function ensureStoppageContinuationTrigger_() {
+  const exists = ScriptApp.getProjectTriggers()
+    .some(trigger => trigger.getHandlerFunction() === "continueStoppageRebuild");
+  if (!exists) {
+    ScriptApp.newTrigger("continueStoppageRebuild")
+      .timeBased()
+      .everyMinutes(1)
+      .create();
+  }
+}
+
+function removeStoppageContinuationTriggers_() {
+  ScriptApp.getProjectTriggers()
+    .filter(trigger => trigger.getHandlerFunction() === "continueStoppageRebuild")
+    .forEach(trigger => ScriptApp.deleteTrigger(trigger));
+}
+
+function startStoppageRebuild() {
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
     const ss = SpreadsheetApp.openById(SHEET_ID);
+    removeStoppageContinuationTriggers_();
+    let buildSheet = ss.getSheetByName(STOPPAGE_BUILD_SHEET);
+    if (!buildSheet) buildSheet = ss.insertSheet(STOPPAGE_BUILD_SHEET);
+    buildSheet.clearContents();
+    buildSheet.getRange(1, 1, 1, STOPPAGE_HEADERS.length).setValues([STOPPAGE_HEADERS]);
+
+    PropertiesService.getScriptProperties().setProperty(STOPPAGE_REBUILD_STATE_KEY, JSON.stringify({
+      lastDate: "",
+      g1: newStoppageGroupState_(),
+      g2: newStoppageGroupState_()
+    }));
+    ensureStoppageContinuationTrigger_();
+  } finally {
+    lock.releaseLock();
+  }
+  continueStoppageRebuild();
+}
+
+function continueStoppageRebuild() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const properties = PropertiesService.getScriptProperties();
+    const rawState = properties.getProperty(STOPPAGE_REBUILD_STATE_KEY);
+    if (!rawState) {
+      removeStoppageContinuationTriggers_();
+      return;
+    }
+
+    const state = JSON.parse(rawState);
+    const ss = SpreadsheetApp.openById(SHEET_ID);
+    const buildSheet = ss.getSheetByName(STOPPAGE_BUILD_SHEET);
+    if (!buildSheet) throw new Error(`Feuille de travail absente : ${STOPPAGE_BUILD_SHEET}`);
+
     const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd");
-    const events = collectStoppages_(ss, today);
-    replaceStoppageSheet_(ss, events);
-    console.log(`Feuille ${STOPPAGE_SHEET} mise à jour : ${events.length} arrêt(s), données jusqu'à J-1.`);
+    const daySheets = ss.getSheets()
+      .filter(sheet => {
+        const name = sheet.getName();
+        return DAY_SHEET_REGEX.test(name) && name < today && name > state.lastDate;
+      })
+      .sort((a, b) => a.getName().localeCompare(b.getName()))
+      .slice(0, STOPPAGE_BATCH_SIZE);
+    const events = [];
+
+    daySheets.forEach(sheet => {
+      const dateStr = sheet.getName();
+      if (sheet.getLastRow() >= 2) {
+        const values = sheet.getRange(2, 2, sheet.getLastRow() - 1, 6).getValues();
+        const points = [];
+        values.forEach(row => {
+          const point = pointTimestamp_(dateStr, row[0]);
+          if (!point) return;
+          point.g1 = readPowerCell_(row[4]);
+          point.g2 = readPowerCell_(row[5]);
+          points.push(point);
+        });
+        points.sort((a, b) => a.timestamp - b.timestamp);
+        const uniquePoints = [];
+        points.forEach(point => {
+          if (uniquePoints.length && uniquePoints[uniquePoints.length - 1].timestamp === point.timestamp) {
+            uniquePoints[uniquePoints.length - 1] = point;
+          } else {
+            uniquePoints.push(point);
+          }
+        });
+        uniquePoints.forEach(point => {
+          processStoppagePoint_(state.g1, "G1", "g1", point, events);
+          processStoppagePoint_(state.g2, "G2", "g2", point, events);
+        });
+      }
+      state.lastDate = dateStr;
+    });
+
+    console.log(`Recalcul arrêt : ${state.lastDate || "début"}, ${daySheets.length} onglet(s) traité(s).`);
+
+    if (daySheets.length === STOPPAGE_BATCH_SIZE) {
+      appendStoppageEvents_(buildSheet, events);
+      properties.setProperty(STOPPAGE_REBUILD_STATE_KEY, JSON.stringify(state));
+      return;
+    }
+
+    finishOpenStoppage_(state.g1, "G1", events);
+    finishOpenStoppage_(state.g2, "G2", events);
+    appendStoppageEvents_(buildSheet, events);
+    properties.setProperty(STOPPAGE_REBUILD_STATE_KEY, JSON.stringify(state));
+
+    const finalEvents = eventsFromStoppageSheet_(buildSheet);
+    const uniqueEvents = {};
+    finalEvents.forEach(event => {
+      const key = [
+        event.group, event.startDate, event.startTime, event.endDate, event.endTime, event.state
+      ].join("|");
+      uniqueEvents[key] = event;
+    });
+    const sortedEvents = Object.keys(uniqueEvents).map(key => uniqueEvents[key]);
+    sortedEvents.sort((a, b) => {
+      const timeDifference = pointTimestamp_(a.startDate, a.startTime).timestamp -
+        pointTimestamp_(b.startDate, b.startTime).timestamp;
+      return timeDifference || a.group.localeCompare(b.group);
+    });
+    replaceStoppageSheet_(ss, sortedEvents);
+    ss.deleteSheet(buildSheet);
+    properties.deleteProperty(STOPPAGE_REBUILD_STATE_KEY);
+    removeStoppageContinuationTriggers_();
+    console.log(`Feuille ${STOPPAGE_SHEET} mise à jour : ${sortedEvents.length} arrêt(s), données jusqu'à J-1.`);
   } finally {
     lock.releaseLock();
   }
 }
 
+function eventsFromStoppageSheet_(sheet) {
+  if (sheet.getLastRow() < 2) return [];
+  return sheet.getRange(2, 1, sheet.getLastRow() - 1, STOPPAGE_HEADERS.length).getValues()
+    .map(row => {
+      const startMs = dateTimeMs_(row[1], row[2]);
+      const endMs = dateTimeMs_(row[3], row[4]);
+      if (startMs === null || endMs === null) return null;
+      return {
+        group: String(row[0]),
+        startDate: dateFromTimestamp_(startMs),
+        startTime: timeFromTimestamp_(startMs),
+        endDate: dateFromTimestamp_(endMs),
+        endTime: timeFromTimestamp_(endMs),
+        durationSec: Number(row[5]),
+        type: String(row[6]),
+        state: String(row[7]),
+        lastObservedDate: dateFromTimestamp_(endMs),
+        lastObservedTime: timeFromTimestamp_(endMs)
+      };
+    })
+    .filter(Boolean);
+}
+
+function rebuildStoppageSheet() {
+  startStoppageRebuild();
+}
+
 function installDailyStoppageTrigger() {
   ScriptApp.getProjectTriggers()
-    .filter(trigger => trigger.getHandlerFunction() === "rebuildStoppageSheet")
+    .filter(trigger =>
+      trigger.getHandlerFunction() === "rebuildStoppageSheet" ||
+      trigger.getHandlerFunction() === "startStoppageRebuild"
+    )
     .forEach(trigger => ScriptApp.deleteTrigger(trigger));
 
-  ScriptApp.newTrigger("rebuildStoppageSheet")
+  ScriptApp.newTrigger("startStoppageRebuild")
     .timeBased()
     .atHour(1)
     .everyDays(1)
@@ -312,8 +438,8 @@ function installDailyStoppageTrigger() {
 }
 
 function setupStoppageTracking() {
-  rebuildStoppageSheet();
   installDailyStoppageTrigger();
+  startStoppageRebuild();
 }
 
 function json_(obj) {
